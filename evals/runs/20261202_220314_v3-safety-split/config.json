@@ -1,0 +1,14 @@
+{
+  "label": "v3-safety-split",
+  "started_at": "20261202_220314",
+  "golden": "evals/golden/golden_v1.jsonl",
+  "golden_n_cases": 60,
+  "expanded_n_calls": 60,
+  "repeat": 1,
+  "repeat_categories": [],
+  "bot_model": "<rag.py default>",
+  "judge_model": "claude-opus-4-7",
+  "no_judge": false,
+  "limit": null,
+  "dry_run": false
+}

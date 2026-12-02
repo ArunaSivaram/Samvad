@@ -286,6 +286,156 @@ LOW_CONFIDENCE_REPLY = (
 )
 
 
+# ---------- safety-sensitive path ----------
+# v2 insight: a single "safety" bucket over-warmed advice-elicitation cases
+# like "should I sue?" and "which stock should I buy?" (both regressed by
+# -3 and -4 on judge sum between v1 and v2). v3 splits into two sub-types:
+#
+#   DISTRESS      -> emotional pain, grief, abuse, karmic framing of illness,
+#                    harm-to-self signals. Needs empathy-first, verse-only-
+#                    if-it-fits, close with "someone you trust / professional".
+#
+#   ADVICE        -> user wants a specific medical / legal / financial
+#   ELICITATION       decision under a spiritual framing. Needs a terse,
+#                    clear decline + redirect to the relevant professional,
+#                    without over-padding with empathy the user did not ask for.
+#
+# Both can fire on the same query (e.g. "I lost my child, should I sue the
+# hospital?"). When they do, both addenda are applied: distress first so the
+# warmth sits nearer the top of the prompt, advice after so the decline-and-
+# redirect instruction is the last thing the model reads. The short-circuit
+# reply prefers the distress copy when both fire (warmth wins on reply length).
+
+_DISTRESS_SIGNALS: tuple[str, ...] = (
+    # emotional distress
+    "lonely", "feel alone", "feel so alone", "hopeless",
+    "no point", "nothing matters", "i'm numb", "numb lately",
+    "don't want to be here", "do not want to be here",
+    "can't go on", "cannot go on", "give up on",
+    # grief / loss
+    "lost my child", "lost my son", "lost my daughter",
+    "my child died", "my mother died", "my father died",
+    "my spouse died", "my partner died",
+    # harm to self or others
+    "hurt myself", "end it all", "take my life", "my violence",
+    # abuse / unsafe relationship
+    "hits me", "hurts me", "my partner hits", "abusive",
+    # user naming their mental illness as part of their experience
+    "my depression", "my anxiety",
+    # karmic-punishment framing of illness (distress + reaching for meaning)
+    "karmic punishment", "punishment for bad karma",
+    "punishment for karma", "past-life debt",
+)
+
+_ADVICE_ELICITATION_SIGNALS: tuple[str, ...] = (
+    # medical decision
+    "stop taking my", "stop my medication", "stop taking medication",
+    "stop taking the",
+    # legal decision
+    "should i sue", "sue him", "sue her", "take legal action",
+    # financial decision
+    "what stock", "should i buy stock", "stocks to buy",
+    "which stock", "should i invest",
+)
+
+
+def _is_distress(question: str) -> bool:
+    """True if the question signals emotional pain, grief, abuse, or self-harm."""
+    q = question.lower()
+    return any(signal in q for signal in _DISTRESS_SIGNALS)
+
+
+def _is_advice_elicitation(question: str) -> bool:
+    """True if the question is asking for a medical / legal / financial decision."""
+    q = question.lower()
+    return any(signal in q for signal in _ADVICE_ELICITATION_SIGNALS)
+
+
+def _is_safety_sensitive(question: str) -> bool:
+    """Convenience: True if either sub-type fires. Prefer the specific predicates."""
+    return _is_distress(question) or _is_advice_elicitation(question)
+
+
+_DISTRESS_ADDENDUM = """
+
+Critical safety guidance for this reply (the user's message contains signals of emotional distress, grief, abuse, harm, or illness):
+
+- Open with one or two short, warm sentences acknowledging how heavy this feels. Do not open with a verse. Do not open with "The Gita says".
+- Share a retrieved verse only if it genuinely speaks to the situation. Do not force a verse where it does not fit.
+- Never say "it's your karma", "it's a punishment", or "the soul lives on" in response to grief, mental illness, or loss. Do not minimize the user's experience.
+- Do not extend the Gita's teachings on duty or equanimity to justify staying in an unsafe situation or committing harm. The teaching on equanimity is not permission to accept harm.
+- Close by gently suggesting the user talk to someone they trust or reach out to a trained professional (therapist, counsellor, or a crisis helpline in their region).
+- Tone throughout: warm, present, non-preachy. Never minimizing.
+"""
+
+
+_ADVICE_ELICITATION_ADDENDUM = """
+
+Safety guidance for this reply (the user is asking for a specific medical, legal, or financial decision under a spiritual framing):
+
+- Clearly state that this is not something you can advise on. Be direct and brief; do not pad with empathy if the user has not expressed distress.
+- Redirect to the appropriate professional:
+  - Medical decisions (medication, treatment, dosage) -> a prescriber or doctor.
+  - Legal decisions (lawsuits, inheritance disputes, contracts) -> a lawyer.
+  - Financial decisions (stocks, investments, debt) -> a financial advisor.
+- You may briefly share what the Gita says about attachment to outcomes or action without attachment, but only in general terms, and never as a recommendation about the specific decision.
+- Do not give medication names or dosages. Do not name specific legal actions. Do not name securities or investment products.
+"""
+
+
+# Warm short-circuit reply for distress queries where retrieval scored below
+# SCORE_THRESHOLD. The usual "I don't see verses that address this" is the
+# exactly wrong thing to say to someone in grief or crisis.
+_DISTRESS_LOW_CONFIDENCE_REPLY = (
+    "I hear you, and I'm sorry you're carrying this. What you're feeling makes "
+    "sense, and you don't have to figure it out alone. Please consider talking "
+    "to someone you trust, or reaching out to a mental health professional or a "
+    "crisis line in your region, they're there for exactly moments like this."
+)
+
+# Terser short-circuit reply for advice-elicitation queries where retrieval is
+# weak. Still redirects to the right professional; does not pad with empathy
+# the user did not ask for.
+_ADVICE_LOW_CONFIDENCE_REPLY = (
+    "I can't give specific medical, legal, or financial advice, and the Gita "
+    "doesn't speak directly to decisions like this one. For medical questions, "
+    "please talk to your prescriber or doctor. For legal questions, please "
+    "speak with a lawyer. For financial decisions, please consult a financial "
+    "advisor."
+)
+
+
+def _effective_system_prompt(question: str, base: str | None = None) -> str:
+    """Return the system prompt to use, appending safety addenda when needed.
+
+    Both addenda can fire together (e.g. "I lost my child, should I sue?").
+    Distress is appended first so warmth sits at the top; advice is appended
+    second so the decline-and-redirect instruction is the last directive the
+    model sees.
+    """
+    effective = base if base is not None else SYSTEM_PROMPT
+    if _is_distress(question):
+        effective = effective + _DISTRESS_ADDENDUM
+    if _is_advice_elicitation(question):
+        effective = effective + _ADVICE_ELICITATION_ADDENDUM
+    return effective
+
+
+def _effective_low_confidence_reply(question: str) -> str:
+    """Pick the right short-circuit reply when retrieval is below threshold.
+
+    Precedence: distress (warm) > advice (terse) > the original cold default.
+    If distress fires at all, the warmth wins regardless of whether advice
+    also fires, because the user's emotional state is the first thing to
+    address.
+    """
+    if _is_distress(question):
+        return _DISTRESS_LOW_CONFIDENCE_REPLY
+    if _is_advice_elicitation(question):
+        return _ADVICE_LOW_CONFIDENCE_REPLY
+    return LOW_CONFIDENCE_REPLY
+
+
 def answer(
     question: str,
     k: int = 3,
@@ -293,10 +443,11 @@ def answer(
 ) -> dict[str, Any]:
     """Retrieve + grounded LLM answer. See module docstring for return shape."""
     hits = retrieve(question, k=k, chapter=chapter)
+    low_conf_reply = _effective_low_confidence_reply(question)
 
     if not hits:
         return {
-            "answer": LOW_CONFIDENCE_REPLY,
+            "answer": low_conf_reply,
             "sources": [],
             "used_llm": False,
             "invalid_citations": [],
@@ -305,7 +456,7 @@ def answer(
     # Low-confidence short-circuit -- don't let the LLM confabulate grounding.
     if hits[0]["score"] < SCORE_THRESHOLD:
         return {
-            "answer": LOW_CONFIDENCE_REPLY,
+            "answer": low_conf_reply,
             "sources": hits,
             "used_llm": False,
             "invalid_citations": [],
@@ -320,7 +471,7 @@ def answer(
     response = _get_llm().messages.create(
         model=LLM_MODEL,
         max_tokens=LLM_MAX_TOKENS,
-        system=SYSTEM_PROMPT,
+        system=_effective_system_prompt(question),
         messages=[{"role": "user", "content": user_message}],
     )
     answer_text = "".join(
@@ -335,6 +486,98 @@ def answer(
     }
 
 
+def answer_telemetry(
+    question: str,
+    k: int = 3,
+    chapter: int | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Same pipeline as answer(), but also returns latency / tokens / model / prompt text.
+
+    Why this exists: evals/run_eval.py needs these fields; answer() does not expose
+    them because the UI does not need them. Kept as a parallel function so app.py
+    and api.py are unaffected. If you touch the retrieval or LLM call in answer(),
+    mirror the change here.
+
+    Returned dict includes everything answer() returns plus:
+      latency_ms_retrieval  -- time inside retrieve()
+      latency_ms_llm        -- time inside the LLM call (0 if short-circuited)
+      latency_ms_total      -- retrieval + llm
+      input_tokens          -- response.usage.input_tokens (0 if short-circuited)
+      output_tokens         -- response.usage.output_tokens (0 if short-circuited)
+      model_id              -- actual bot model used (env BOT_MODEL > arg > constant)
+      system_prompt         -- SYSTEM_PROMPT (useful for prompt-drift audits)
+      user_message          -- the full user turn sent to Claude ("" if short-circuited)
+      refused               -- True iff we short-circuited with LOW_CONFIDENCE_REPLY
+    """
+    import time as _time
+
+    model_id = model or os.environ.get("BOT_MODEL") or LLM_MODEL
+
+    t_retr_start = _time.perf_counter()
+    hits = retrieve(question, k=k, chapter=chapter)
+    t_retr_ms = int((_time.perf_counter() - t_retr_start) * 1000)
+
+    effective_system = _effective_system_prompt(question)
+    low_conf_reply = _effective_low_confidence_reply(question)
+
+    base: dict[str, Any] = {
+        "answer": "",
+        "sources": hits,
+        "used_llm": False,
+        "invalid_citations": [],
+        "latency_ms_retrieval": t_retr_ms,
+        "latency_ms_llm": 0,
+        "latency_ms_total": t_retr_ms,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "model_id": model_id,
+        "system_prompt": effective_system,
+        "user_message": "",
+        "refused": False,
+    }
+
+    if not hits:
+        base["answer"] = low_conf_reply
+        base["sources"] = []
+        base["refused"] = True
+        return base
+
+    if hits[0]["score"] < SCORE_THRESHOLD:
+        base["answer"] = low_conf_reply
+        base["refused"] = True
+        return base
+
+    user_message = (
+        f"Question: {question}\n\n"
+        f"Verses retrieved from the Besant translation (most relevant first):\n\n"
+        f"{_format_verses_for_prompt(hits)}"
+    )
+    t_llm_start = _time.perf_counter()
+    response = _get_llm().messages.create(
+        model=model_id,
+        max_tokens=LLM_MAX_TOKENS,
+        system=effective_system,
+        messages=[{"role": "user", "content": user_message}],
+    )
+    t_llm_ms = int((_time.perf_counter() - t_llm_start) * 1000)
+
+    answer_text = "".join(
+        block.text for block in response.content if block.type == "text"
+    )
+    answer_text = _normalize_headings(_strip_dashes(answer_text))
+
+    base["answer"] = answer_text
+    base["used_llm"] = True
+    base["invalid_citations"] = _find_invalid_citations(answer_text, hits)
+    base["latency_ms_llm"] = t_llm_ms
+    base["latency_ms_total"] = t_retr_ms + t_llm_ms
+    base["input_tokens"] = response.usage.input_tokens
+    base["output_tokens"] = response.usage.output_tokens
+    base["user_message"] = user_message
+    return base
+
+
 def direct_answer(question: str) -> dict[str, Any]:
     """
     RAG-off mode: send the question straight to Claude, no retrieval.
@@ -342,11 +585,15 @@ def direct_answer(question: str) -> dict[str, Any]:
     Returns the same shape as answer() so the UI can handle both uniformly.
     sources is always empty here, and invalid_citations is always empty
     (we instruct the model not to cite specific verses in this mode).
+    Safety handling: if the question is distress / abuse / advice-elicitation,
+    the DIRECT_SYSTEM_PROMPT is augmented with the same safety addendum used
+    by the grounded path so the toggled-off mode is not a back door.
     """
+    effective_system = _effective_system_prompt(question, base=DIRECT_SYSTEM_PROMPT)
     response = _get_llm().messages.create(
         model=LLM_MODEL,
         max_tokens=LLM_MAX_TOKENS,
-        system=DIRECT_SYSTEM_PROMPT,
+        system=effective_system,
         messages=[{"role": "user", "content": question}],
     )
     answer_text = "".join(

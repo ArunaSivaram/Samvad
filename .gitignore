@@ -29,3 +29,9 @@ Thumbs.db
 
 # Streamlit runtime
 .streamlit/
+
+# Eval harness — judge-score cache. Regenerated per-run; keyed on
+# (rubric_version, case_id, answer) so stale entries are automatically
+# skipped. Keeping these out of git avoids thousands of churning files
+# on every re-run.
+evals/.judge_cache/

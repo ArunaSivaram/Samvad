@@ -1,0 +1,31 @@
+# Single source of truth for per-model API pricing used by the eval harness.
+#
+# Why this file exists: run_eval.py, compare.py, and judge.py all need to
+# turn tokens into dollars. Keeping prices here (and NOT in thresholds.yaml
+# or inline in Python) means a price change is a one-file edit that every
+# component picks up on the next run.
+#
+# Update when Anthropic publishes new pricing, or when BOT_MODEL/JUDGE_MODEL
+# points at a model not listed here. If a model is missing at runtime, the
+# harness falls back to `default` and prints a warning.
+
+version: 0.1
+updated: 2026-12-02
+
+# Prices are USD per 1,000,000 tokens.
+models:
+  claude-sonnet-4-6:
+    input_usd_per_mtok: 3.00
+    output_usd_per_mtok: 15.00
+  claude-opus-4-7:
+    input_usd_per_mtok: 15.00
+    output_usd_per_mtok: 75.00
+  claude-haiku-4-5-20251001:
+    input_usd_per_mtok: 0.80
+    output_usd_per_mtok: 4.00
+
+# Fallback used when a run encounters a model_id not in the table above.
+# Priced like Sonnet so cost estimates are not wildly under-reported.
+default:
+  input_usd_per_mtok: 3.00
+  output_usd_per_mtok: 15.00
