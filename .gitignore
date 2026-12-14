@@ -35,3 +35,8 @@ Thumbs.db
 # skipped. Keeping these out of git avoids thousands of churning files
 # on every re-run.
 evals/.judge_cache/
+
+# PM's local Numbers working copy of the human review (the committed
+# review lives at evals/HumanEval_GoldenDataSet_v1.0.csv).
+HumanEval_Aruna.numbers
+*.numbers
