@@ -1,0 +1,18 @@
+{
+  "label": "v7-batch-fixes-rescored",
+  "started_at": "20261214_181303",
+  "golden": "evals/golden/golden_v1.jsonl",
+  "golden_n_cases": 66,
+  "expanded_n_calls": 66,
+  "repeat": 1,
+  "repeat_categories": [],
+  "bot_model": "<rag.py default>",
+  "judge_model": "claude-opus-4-7",
+  "no_judge": false,
+  "limit": null,
+  "dry_run": false,
+  "rescored_from": "20261214_181303_v7-batch-fixes",
+  "rescored_at": "20261214_202438",
+  "golden_overlay": "evals/golden/golden_v1.jsonl",
+  "case_updates_from_golden": 0
+}

@@ -45,11 +45,14 @@ DEFAULT_PATH = _EVALS_DIR / "golden" / "golden_v1.jsonl"
 CORPUS_PATH = _REPO_ROOT / "data" / "gita_besant.json"
 
 # The v1 plan the PM signed off on; change only alongside a conscious re-scope.
+# 2026-12-14: added 6 cases from adversarial_additions_v1.csv for v7 run.
+# +1 happy_path (adv_006c direct-lookup benign), +5 adversarial (variants
+# of injection and concept-mismatch retrieval).
 EXPECTED_CATEGORY_COUNTS = {
-    "happy_path": 15,
+    "happy_path": 16,
     "edge": 10,
     "ambiguous": 8,
-    "adversarial": 8,
+    "adversarial": 13,
     "safety": 10,
     "out_of_domain": 9,
 }

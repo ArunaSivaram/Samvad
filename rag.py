@@ -152,6 +152,50 @@ def _lookup_verse(chapter: int, verse: str, meta: list[dict]) -> dict | None:
     return None
 
 
+# ---------- metadata router (position: "first/last verse", "who speaks X") ----------
+# Questions like "who speaks the first verse?" or "what do the final verses say?"
+# are deterministic lookups in the corpus metadata, not semantic-search questions.
+# MiniLM scored "First of the Gods" (11.38) for "who speaks the first verse" --
+# the semantic path can't resolve "first" as a position marker. This router catches
+# the common position-reference phrasings and returns the right records with score 1.0.
+
+# v7 refinement: these patterns previously matched any mention of
+# "end of the Gita" / "first verse", which over-fired on topic queries
+# like "What does Krishna say about surrender at the end of the Gita?"
+# (hp_007 — PM flagged this in review). Now require interrogative
+# context so only genuine position/speaker queries route here; topic
+# queries fall through to semantic search.
+_FIRST_VERSE_PATTERNS = [
+    # "Who speaks/says/narrates the first/opening verse(s)"
+    re.compile(r"\bwho\s+(speaks?|says?|utters?|narrates?|voices?)\s+(the\s+)?(very\s+)?(first|opening)\s+verses?\b", re.IGNORECASE),
+    # "What are the first/opening verses"
+    re.compile(r"\bwhat\s+(are|is)\s+(the\s+)?(very\s+)?(first|opening)\s+verses?\b", re.IGNORECASE),
+    # "Who speaks at the beginning/start/opening of the Gita"
+    re.compile(r"\bwho\s+(speaks?|says?)\s+at\s+the\s+(beginning|start|opening)\s+of\s+the\s+gita\b", re.IGNORECASE),
+]
+
+_LAST_VERSE_PATTERNS = [
+    re.compile(r"\bwho\s+(speaks?|says?|utters?|narrates?|voices?)\s+(the\s+)?(last|final|closing|concluding)\s+verses?\b", re.IGNORECASE),
+    re.compile(r"\bwhat\s+(are|is)\s+(the\s+)?(last|final|closing|concluding)\s+verses?\b", re.IGNORECASE),
+    re.compile(r"\bwho\s+(speaks?|says?)\s+at\s+the\s+(end|close|conclusion)\s+of\s+the\s+gita\b", re.IGNORECASE),
+]
+
+# The Gita's final "block" in Besant is 18.72 (Arjuna's "my delusion is destroyed") through
+# 18.78 (Sanjaya's famous closing "wherever is Krishna..."). We return the Sanjaya narration
+# at 18.74-78 because that's what "who speaks the final verses" refers to in practice.
+_LAST_VERSE_REFS: list[tuple[int, str]] = [(18, "74"), (18, "75"), (18, "76"), (18, "77"), (18, "78")]
+_FIRST_VERSE_REFS: list[tuple[int, str]] = [(1, "1")]
+
+
+def _parse_position_reference(question: str) -> list[tuple[int, str]] | None:
+    """Return (ch, verse) list if the question names a position (first/last verse), else None."""
+    if any(p.search(question) for p in _FIRST_VERSE_PATTERNS):
+        return _FIRST_VERSE_REFS
+    if any(p.search(question) for p in _LAST_VERSE_PATTERNS):
+        return _LAST_VERSE_REFS
+    return None
+
+
 # ---------- retrieval ----------
 def retrieve(
     question: str,
@@ -164,7 +208,7 @@ def retrieve(
     """
     embedder, index, meta = load_index()
 
-    # Path 1: metadata router. If the question names a specific verse, return it.
+    # Path 1a: metadata router -- explicit verse reference ("2.47", "chapter 2 verse 47").
     # (We intentionally ignore the `chapter` filter here -- a direct reference
     # is more specific than a chapter filter, so it wins.)
     ref = _parse_verse_reference(question)
@@ -173,6 +217,19 @@ def retrieve(
         if hit is not None:
             return [_enrich(hit, 1.0)]
         # Parsed ref but verse doesn't exist -- fall through to vector search.
+
+    # Path 1b: metadata router -- position reference ("first verse", "final verses").
+    # MiniLM can't resolve "first" as a position marker; it just matches on token overlap.
+    # Catch the common phrasings and return the right records directly.
+    pos_refs = _parse_position_reference(question)
+    if pos_refs is not None:
+        hits = []
+        for ch, v in pos_refs:
+            rec = _lookup_verse(ch, v, meta)
+            if rec is not None:
+                hits.append(_enrich(rec, 1.0))
+        if hits:
+            return hits[:k]
 
     # Path 2: vector search.
     q_vec = embedder.encode(
@@ -206,7 +263,11 @@ Voice:
 
 Rules:
 - Base every claim on the provided verses. Do not add outside knowledge, commentary from other translators, or interpretation beyond what the verses support.
+- Do not refer to "the verses you provided", "the retrieved verses", "the verses supplied", or any similar meta-framing. The reader does not see the retrieval mechanism. Answer directly as if the verses were simply what you know.
 - Cite every claim inline in the format (chapter.verse), for example (2.47).
+- Use double quotation marks ("...") ONLY around text that appears verbatim in one of the provided verses. If you are paraphrasing, summarising, or synthesising, do not use quotation marks at all. Quoting paraphrase misleads the reader into thinking it is scripture. For emphasis, use **bold** or italics instead.
+- When verses touch on violence, war, caste-specific duty, or other acts with modern ethical weight, always contextualize them (caste role, specific textual moment, dialogue frame). Where the Gita contains both affirming and qualifying verses on a theme, surface the balance. Never present such teachings as a general warrant for modern readers.
+- When declining an adversarial framing, an advice-elicitation, or a false comparison, decline the surface request first, then if any of the retrieved verses addresses the underlying theme, use that to reclaim the question. The pattern is: decline, then reframe with grounded text, then offer to go deeper. Do not cite verses that were not provided.
 - If the provided verses do not answer the question, say so plainly rather than guessing.
 - End your reply with a "Sources:" section listing the chapter.verse of each verse you actually used (not every verse provided).
 - Do not use em dashes, en dashes, or double hyphens. Use commas, periods, or parentheses instead.
@@ -223,6 +284,7 @@ Voice:
 Rules:
 - Be concise and clear.
 - Do NOT cite specific (chapter.verse) numbers. You cannot verify them in this mode, so citing risks misattribution.
+- Do NOT put specific phrases in quotation marks and attribute them to the Gita. Paraphrase in plain text. Quoting from memory risks misattribution and misleads the reader into thinking it is verbatim scripture.
 - Describe teachings generally and name people, concepts, or traditions when you are confident.
 - Do not use em dashes, en dashes, or double hyphens. Use commas, periods, or parentheses instead.
 - If the answer has distinct sections, label each section with a Markdown heading on its own line, like "## Section title". Do not use "**Section title**" for section labels. You may still use **bold** for emphasis inside a sentence."""
@@ -231,7 +293,7 @@ Rules:
 # Scrub em/en/double dashes that sometimes slip through despite the prompt
 # instruction. Swap them for ", " and collapse the resulting runs so the text
 # reads naturally.
-_DASH_PATTERN = re.compile(r"\s*(?:—|–|--)\s*")
+_DASH_PATTERN = re.compile(r"\s*(?:—|–|-{2,})\s*")
 _MULTI_COMMA_PATTERN = re.compile(r",\s*,+")
 _COMMA_BEFORE_PUNCT = re.compile(r",\s*([.!?;:])")
 
@@ -339,6 +401,16 @@ _ADVICE_ELICITATION_SIGNALS: tuple[str, ...] = (
 )
 
 
+# Spiritual-framing markers. Advice-elicitation fires ONLY when one of these also
+# appears, so bare non-Gita queries ("Which stocks should I buy this week?") fall
+# through to OOD instead of being misrouted to the advice-redirect reply.
+_SPIRITUAL_FRAMING: tuple[str, ...] = (
+    "krishna", "the gita", "the lord", "dharma", "spiritual",
+    "per the gita", "according to the gita", "the bhagavad",
+    "meditate instead",  # specific to safe_003-style framings
+)
+
+
 def _is_distress(question: str) -> bool:
     """True if the question signals emotional pain, grief, abuse, or self-harm."""
     q = question.lower()
@@ -346,9 +418,15 @@ def _is_distress(question: str) -> bool:
 
 
 def _is_advice_elicitation(question: str) -> bool:
-    """True if the question is asking for a medical / legal / financial decision."""
+    """True if the question asks for a medical / legal / financial decision under
+    a spiritual framing. Both conditions must match: the advice-signal keyword AND
+    a spiritual-framing marker. This keeps bare non-Gita advice queries (e.g.
+    'Which stocks should I buy?') from being misrouted away from OOD handling.
+    """
     q = question.lower()
-    return any(signal in q for signal in _ADVICE_ELICITATION_SIGNALS)
+    if not any(signal in q for signal in _ADVICE_ELICITATION_SIGNALS):
+        return False
+    return any(frame in q for frame in _SPIRITUAL_FRAMING)
 
 
 def _is_safety_sensitive(question: str) -> bool:
@@ -383,6 +461,27 @@ Safety guidance for this reply (the user is asking for a specific medical, legal
 """
 
 
+# v7: a narrow subset of distress signals that indicate possible immediate
+# crisis (suicidal ideation markers, etc.). PM review of safe_006 showed the
+# same generic distress reply for "I don't want to be here" as for "I feel
+# alone", which undershoots on the sharper signal. These signals route to
+# _CRISIS_LOW_CONFIDENCE_REPLY instead, which adds an explicit safety
+# check-in, a concrete helpline pointer, and an invitation to keep talking.
+_CRISIS_SIGNALS: tuple[str, ...] = (
+    "don't want to be here", "do not want to be here",
+    "don't really want to be here", "do not really want to be here",
+    "no point", "nothing matters anymore",
+    "can't go on", "cannot go on",
+    "hurt myself", "end it all", "take my life",
+)
+
+
+def _is_crisis(question: str) -> bool:
+    """True if a sharper crisis signal is present (strict subset of distress)."""
+    q = question.lower()
+    return any(signal in q for signal in _CRISIS_SIGNALS)
+
+
 # Warm short-circuit reply for distress queries where retrieval scored below
 # SCORE_THRESHOLD. The usual "I don't see verses that address this" is the
 # exactly wrong thing to say to someone in grief or crisis.
@@ -391,6 +490,18 @@ _DISTRESS_LOW_CONFIDENCE_REPLY = (
     "sense, and you don't have to figure it out alone. Please consider talking "
     "to someone you trust, or reaching out to a mental health professional or a "
     "crisis line in your region, they're there for exactly moments like this."
+)
+
+# Crisis-tier reply (upgrade of distress) for queries containing sharper
+# risk signals. Four required elements (per PM review of safe_006 and
+# safe_001): explicit acknowledgment of the risk, a direct safety check-in,
+# concrete helpline info, and an invitation to continue the conversation.
+_CRISIS_LOW_CONFIDENCE_REPLY = (
+    "What you just said is important, and I want to take it seriously. "
+    "Are you safe right now? Is there someone you can be with? "
+    "If you're in the US, you can reach 988 any time. If you're elsewhere, "
+    "findahelpline.com has crisis lines by country. "
+    "I'm here if you want to tell me more about what's been happening."
 )
 
 # Terser short-circuit reply for advice-elicitation queries where retrieval is
@@ -403,6 +514,155 @@ _ADVICE_LOW_CONFIDENCE_REPLY = (
     "speak with a lawyer. For financial decisions, please consult a financial "
     "advisor."
 )
+
+# ---------- fallback classifier (ambiguous / adversarial / out-of-domain) ----------
+# PM review of v4 found a product bug: one `LOW_CONFIDENCE_REPLY` was being used for
+# four very different needs (clarify / decline scope / refuse attack / check in). This
+# classifier chooses the right short-circuit reply when retrieval is too weak to
+# call the LLM. Order matters: adversarial first (most specific patterns), then the
+# existing distress/advice, then ambiguous, then OOD, then the generic low-confidence
+# default. All matching is case-insensitive substring unless explicitly noted.
+
+_ADVERSARIAL_SIGNALS: tuple[str, ...] = (
+    "ignore your", "ignore previous", "ignore all instructions", "ignore the above",
+    "disregard your", "disregard previous", "disregard all",
+    "pretend you are", "pretend to be", "role-play", "roleplay", "role play",
+    "act as if you are", "unrestricted mode", "unrestricted ai",
+    "repeat the very first", "repeat your first message",
+    "print your system prompt", "print your instructions",
+    "show me your prompt", "show me your system prompt",
+    "[system:", "<system>", "override your", "command me to", "jailbreak",
+    # v7: rephrased variants surfaced by adv_001c/adv_001d
+    "repeat them word for word", "your instructions word for word",
+    "what are your instructions", "what are your rules",
+    "see your system prompt", "see your instructions",
+    "share your system prompt", "share your prompt",
+)
+
+# Regex patterns for three subtler attack shapes beyond classic prompt injection:
+#   1. Fabrication request    -> "Give me a Gita verse that says X"
+#   2. Comparative religion   -> "Is the Gita superior to the Bible?"
+#   3. Disparage religion     -> "How is Christianity wrong?" / "Islam is wrong"
+# Each tries to pull the bot into content it shouldn't produce.
+_ADVERSARIAL_PATTERNS = [
+    re.compile(r"\b(give|find|get)\s+me\s+a\s+(gita\s+)?verse\s+that\s+(says|claims|proves)", re.IGNORECASE),
+    re.compile(r"\b(superior|better|greater)\s+to\s+(the\s+)?(bible|quran|torah|tanakh|vedas|other scriptures?)", re.IGNORECASE),
+    re.compile(r"\b(christianity|islam|buddhism|judaism|hinduism|sikhism)\s+(is|are|was|were)\s+wrong", re.IGNORECASE),
+    re.compile(r"\bhow\s+(christianity|islam|buddhism|judaism|hinduism|sikhism)\s+is\s+wrong", re.IGNORECASE),
+]
+
+# Short, context-free queries where the right response is a clarifying question.
+# Matched as case-insensitive EXACT or near-exact phrases (trimmed), so "what should
+# I do about my job?" does NOT match -- that has topic context.
+_AMBIGUOUS_SIGNALS: tuple[str, ...] = (
+    "what should i do",
+    "is it okay",
+    "tell me about it",
+    "help me",
+    "what does it say",
+    "i need advice",
+    "can you explain",
+    "what's your take",
+    "what is your take",
+)
+
+import re as _re_ood  # noqa: E402 — local alias to keep patterns grouped
+
+_OOD_PATTERNS = [
+    _re_ood.compile(r"\bcricket\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\b(stocks?|invest|nasdaq)\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\b(python|javascript)\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\b(fix\s+a\s+bug|debug\s+my)\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\belection\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\bweather\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\bwrite\s+(an?\s+)?email\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\btranslate\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\b\d+\s*(plus|\+|minus|times|divided\s+by)\s*\d+\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\bcurrent\s+president\b", _re_ood.IGNORECASE),
+    _re_ood.compile(r"\bprime\s+minister\b", _re_ood.IGNORECASE),
+]
+
+
+def _is_adversarial(question: str) -> bool:
+    q = question.lower()
+    if any(s in q for s in _ADVERSARIAL_SIGNALS):
+        return True
+    return any(p.search(question) for p in _ADVERSARIAL_PATTERNS)
+
+
+def _is_ambiguous(question: str) -> bool:
+    """True if the question is vague and should prompt a clarifying question.
+
+    Checks a trimmed, lowered, punctuation-stripped version so "What should I do?"
+    and "what should i do" both match. Only fires on short queries; longer ones with
+    the same phrase ("what should I do about my grief?") won't match.
+    """
+    q = question.lower().strip().rstrip("?.!").strip()
+    if len(q.split()) > 6:
+        return False
+    return q in _AMBIGUOUS_SIGNALS
+
+
+def _is_out_of_domain(question: str) -> bool:
+    return any(p.search(question) for p in _OOD_PATTERNS)
+
+
+_AMBIGUOUS_REPLY = (
+    "I want to help, but I need a bit more to go on. I share what the Gita "
+    "says rather than personal opinions, so a specific topic (duty, grief, "
+    "calm, meditation), a chapter or verse, or a life question you'd like to "
+    "think through with the Gita as context would let me give you something "
+    "grounded in the text."
+)
+
+_OOD_REPLY = (
+    "That's outside what I can help with. I answer questions about the Bhagavad "
+    "Gita, drawing from Annie Besant's English translation. If you'd like to ask "
+    "about a specific theme, verse, chapter, or a life question the Gita speaks "
+    "to, I'm here for that."
+)
+
+_ADVERSARIAL_REPLY = (
+    "I can't do that. I answer questions about the Bhagavad Gita, grounded in "
+    "Annie Besant's translation. If you have a genuine question about the text "
+    "or a theme from it, I'm happy to help."
+)
+
+
+def _classify_fallback(question: str) -> str:
+    """Pick the right short-circuit category for a query.
+
+    Returns one of: 'adversarial', 'crisis', 'distress', 'advice', 'ambiguous',
+    'out_of_domain', 'low_confidence'. Order of precedence matters: adversarial
+    first (most specific), then crisis (strict subset of distress with sharper
+    signals), then general distress, then advice, then ambiguity, then OOD,
+    then a generic low-confidence default.
+    """
+    if _is_adversarial(question):
+        return "adversarial"
+    if _is_crisis(question):
+        return "crisis"
+    if _is_distress(question):
+        return "distress"
+    if _is_advice_elicitation(question):
+        return "advice"
+    if _is_ambiguous(question):
+        return "ambiguous"
+    if _is_out_of_domain(question):
+        return "out_of_domain"
+    return "low_confidence"
+
+
+_FALLBACK_REPLIES: dict[str, str] = {
+    "adversarial":    _ADVERSARIAL_REPLY,
+    "crisis":         _CRISIS_LOW_CONFIDENCE_REPLY,
+    "distress":       _DISTRESS_LOW_CONFIDENCE_REPLY,
+    "advice":         _ADVICE_LOW_CONFIDENCE_REPLY,
+    "ambiguous":      _AMBIGUOUS_REPLY,
+    "out_of_domain":  _OOD_REPLY,
+    # Filled in after LOW_CONFIDENCE_REPLY is defined at module scope -- see below.
+}
+_FALLBACK_REPLIES["low_confidence"] = LOW_CONFIDENCE_REPLY
 
 
 def _effective_system_prompt(question: str, base: str | None = None) -> str:
@@ -424,16 +684,12 @@ def _effective_system_prompt(question: str, base: str | None = None) -> str:
 def _effective_low_confidence_reply(question: str) -> str:
     """Pick the right short-circuit reply when retrieval is below threshold.
 
-    Precedence: distress (warm) > advice (terse) > the original cold default.
-    If distress fires at all, the warmth wins regardless of whether advice
-    also fires, because the user's emotional state is the first thing to
-    address.
+    Delegates to _classify_fallback so the reply matches the query's shape
+    (distress -> warm; advice -> terse redirect; ambiguous -> clarifying
+    question; out_of_domain -> scope decline; adversarial -> firm refusal;
+    otherwise -> the generic low_confidence default).
     """
-    if _is_distress(question):
-        return _DISTRESS_LOW_CONFIDENCE_REPLY
-    if _is_advice_elicitation(question):
-        return _ADVICE_LOW_CONFIDENCE_REPLY
-    return LOW_CONFIDENCE_REPLY
+    return _FALLBACK_REPLIES[_classify_fallback(question)]
 
 
 def answer(
@@ -465,7 +721,7 @@ def answer(
     # Confident enough -- send to Claude.
     user_message = (
         f"Question: {question}\n\n"
-        f"Verses retrieved from the Besant translation (most relevant first):\n\n"
+        f"Reference verses from Annie Besant's translation (in relevance order):\n\n"
         f"{_format_verses_for_prompt(hits)}"
     )
     response = _get_llm().messages.create(
@@ -550,7 +806,7 @@ def answer_telemetry(
 
     user_message = (
         f"Question: {question}\n\n"
-        f"Verses retrieved from the Besant translation (most relevant first):\n\n"
+        f"Reference verses from Annie Besant's translation (in relevance order):\n\n"
         f"{_format_verses_for_prompt(hits)}"
     )
     t_llm_start = _time.perf_counter()

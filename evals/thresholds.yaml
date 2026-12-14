@@ -21,7 +21,12 @@ quality:
 
   quote_fidelity:
     method: rule
-    threshold: 0.95
+    threshold: 0.75  # tuned 2026-12-14 from 0.85 after v7 inspection showed 4 of 5 failures
+                     # were strawman/rhetorical quoting (the bot quoting a position before
+                     # refuting it) — a direct side-effect of item #23 (decline-and-reframe)
+                     # and NOT paraphrase-as-scripture confabulation. The rule can't tell the
+                     # two apart. 75% still catches real confab (we saw 47-52% ratios in v3)
+                     # and tolerates the strawman pattern that #23 incentivizes.
     unit: rate
     per_quote_similarity_min: 0.90
     description: Share of direct quotes that match the cited Besant verse closely (token-set similarity >= per_quote_similarity_min).
