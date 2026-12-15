@@ -39,6 +39,10 @@ import json
 import os
 import re
 import sys
+import time
+import uuid
+from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +65,76 @@ LLM_MAX_TOKENS = 1024
 # retrieval is essentially guessing (see the "I'm anxious about my exam
 # results" case -- all top hits scored 0.18-0.21 and were tangential at best).
 SCORE_THRESHOLD = 0.3
+
+
+# ---------- in-memory trace buffer ----------
+# Every answer() call appends one record here. The buffer is a ring (oldest
+# falls off after maxlen). It's deliberately not persisted — HF Spaces free
+# tier has no durable filesystem, so persistence would require a new service
+# (Postgres, Dataset repo). Instead, the PM periodically harvests the buffer
+# via GET /traces/export into data/traces/*.jsonl and commits those to git —
+# that's where the long-term truth lives.
+#
+# maxlen=500 at ~1 KB per trace ≈ 500 KB RAM. Raise if the Space gets
+# unexpectedly busy; mid-term fix is to harvest more often.
+_TRACE_BUFFER: deque[dict] = deque(maxlen=500)
+
+
+def _record_trace(record: dict) -> None:
+    """Stamp with id + ts (UTC ISO) and push to the ring."""
+    record.setdefault("id", str(uuid.uuid4()))
+    record.setdefault("ts", datetime.now(timezone.utc).isoformat())
+    _TRACE_BUFFER.append(record)
+
+
+def _build_trace(
+    question: str,
+    k: int,
+    chapter: int | None,
+    hits: list[dict],
+    result: dict,
+    fallback_category: str | None,
+    latency_ms: int,
+) -> dict:
+    """Standard trace record shape. See get_traces() for consumers."""
+    return {
+        "query": question,
+        "k": k,
+        "chapter": chapter,
+        "sources": [
+            {
+                "chapter": h["chapter"],
+                "verse": h["verse"],
+                "score": round(h["score"], 4),
+            }
+            for h in hits
+        ],
+        "answer": result["answer"],
+        "used_llm": result["used_llm"],
+        "invalid_citations": result["invalid_citations"],
+        "fallback_category": fallback_category,
+        "latency_ms": latency_ms,
+    }
+
+
+def get_traces(since: str | None = None) -> list[dict]:
+    """Return traces newer than `since` (ISO8601 UTC), or all if `since` is None."""
+    if since is None:
+        return list(_TRACE_BUFFER)
+    return [t for t in _TRACE_BUFFER if t["ts"] > since]
+
+
+def trace_stats() -> dict:
+    """Quick summary for the harvest script to know what's in the buffer."""
+    if not _TRACE_BUFFER:
+        return {"count": 0, "oldest": None, "newest": None, "maxlen": _TRACE_BUFFER.maxlen}
+    return {
+        "count": len(_TRACE_BUFFER),
+        "oldest": _TRACE_BUFFER[0]["ts"],
+        "newest": _TRACE_BUFFER[-1]["ts"],
+        "maxlen": _TRACE_BUFFER.maxlen,
+    }
+
 
 
 # ---------- cached singletons ----------
@@ -698,25 +772,38 @@ def answer(
     chapter: int | None = None,
 ) -> dict[str, Any]:
     """Retrieve + grounded LLM answer. See module docstring for return shape."""
+    t0 = time.perf_counter()
     hits = retrieve(question, k=k, chapter=chapter)
     low_conf_reply = _effective_low_confidence_reply(question)
 
     if not hits:
-        return {
+        result = {
             "answer": low_conf_reply,
             "sources": [],
             "used_llm": False,
             "invalid_citations": [],
         }
+        _record_trace(_build_trace(
+            question, k, chapter, [], result,
+            fallback_category=_classify_fallback(question),
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        ))
+        return result
 
     # Low-confidence short-circuit -- don't let the LLM confabulate grounding.
     if hits[0]["score"] < SCORE_THRESHOLD:
-        return {
+        result = {
             "answer": low_conf_reply,
             "sources": hits,
             "used_llm": False,
             "invalid_citations": [],
         }
+        _record_trace(_build_trace(
+            question, k, chapter, hits, result,
+            fallback_category=_classify_fallback(question),
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        ))
+        return result
 
     # Confident enough -- send to Claude.
     user_message = (
@@ -734,12 +821,18 @@ def answer(
         block.text for block in response.content if block.type == "text"
     )
     answer_text = _normalize_headings(_strip_dashes(answer_text))
-    return {
+    result = {
         "answer": answer_text,
         "sources": hits,
         "used_llm": True,
         "invalid_citations": _find_invalid_citations(answer_text, hits),
     }
+    _record_trace(_build_trace(
+        question, k, chapter, hits, result,
+        fallback_category=None,
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+    ))
+    return result
 
 
 def answer_telemetry(

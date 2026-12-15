@@ -30,6 +30,9 @@ Then try it from another terminal:
 """
 
 import json
+import os
+import secrets
+import time
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -45,15 +48,20 @@ from rag import (
     LOW_CONFIDENCE_REPLY,
     SCORE_THRESHOLD,
     SYSTEM_PROMPT,
+    _build_trace,
+    _classify_fallback,
     _find_invalid_citations,
     _format_verses_for_prompt,
     _get_llm,
     _normalize_headings,
+    _record_trace,
     _strip_dashes,
     answer,
     direct_answer,
+    get_traces,
     load_index,
     retrieve,
+    trace_stats,
 )
 
 _SUMMARIES_FILE = Path(__file__).parent / "data" / "chapter_summaries.json"
@@ -197,6 +205,7 @@ def _sse(obj: dict) -> str:
 
 
 def _stream_ask(req: AskRequest) -> Iterator[str]:
+    t0 = time.perf_counter()
     try:
         if req.use_rag:
             hits = retrieve(req.question, k=req.k, chapter=req.chapter)
@@ -211,6 +220,12 @@ def _stream_ask(req: AskRequest) -> Iterator[str]:
                     "used_llm": False,
                     "invalid_citations": [],
                 })
+                _record_trace(_build_trace(
+                    req.question, req.k, req.chapter, hits,
+                    {"answer": LOW_CONFIDENCE_REPLY, "used_llm": False, "invalid_citations": []},
+                    fallback_category=_classify_fallback(req.question),
+                    latency_ms=int((time.perf_counter() - t0) * 1000),
+                ))
                 return
 
             system_prompt = SYSTEM_PROMPT
@@ -247,6 +262,12 @@ def _stream_ask(req: AskRequest) -> Iterator[str]:
             "used_llm": True,
             "invalid_citations": invalid,
         })
+        _record_trace(_build_trace(
+            req.question, req.k, req.chapter, hits,
+            {"answer": final_text, "used_llm": True, "invalid_citations": invalid},
+            fallback_category=None,
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        ))
     except Exception as e:
         # Mid-stream errors can't be an HTTP 500 — the response has already
         # started — so surface them as a dedicated event the UI can show.
@@ -260,3 +281,50 @@ def ask_stream(req: AskRequest) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
     )
+
+
+# ---------- trace endpoints ----------
+# The in-memory ring buffer in rag.py is exposed through two admin endpoints.
+# Both require a ?key=<secret> that matches the TRACE_SECRET env var. The
+# secret is a long random string set as an HF Spaces secret; the PM keeps
+# the same value in their shell env locally and uses scripts/harvest_traces.sh
+# to pull periodically.
+#
+# If TRACE_SECRET is not set (local dev with the feature off), both endpoints
+# return 503. If the ?key= doesn't match, 403.
+
+_TRACE_SECRET = os.environ.get("TRACE_SECRET", "").strip()
+
+
+def _check_trace_key(key: str) -> None:
+    if not _TRACE_SECRET:
+        raise HTTPException(
+            status_code=503,
+            detail="Tracing is disabled on this instance (TRACE_SECRET env var not set).",
+        )
+    if not secrets.compare_digest(key, _TRACE_SECRET):
+        raise HTTPException(status_code=403, detail="Invalid key.")
+
+
+@app.get("/traces/stats")
+def traces_stats_endpoint(key: str = "") -> dict:
+    """Peek at the buffer — count, oldest, newest, maxlen."""
+    _check_trace_key(key)
+    return trace_stats()
+
+
+@app.get("/traces/export")
+def traces_export(key: str = "", since: Optional[str] = None) -> StreamingResponse:
+    """
+    Stream traces as JSONL. Pass ?since=<iso8601> to only get traces newer
+    than a timestamp (used by the harvest script to avoid re-pulling records
+    that are already saved locally).
+    """
+    _check_trace_key(key)
+    traces = get_traces(since)
+
+    def _iter() -> Iterator[str]:
+        for t in traces:
+            yield json.dumps(t, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(_iter(), media_type="application/x-ndjson")
