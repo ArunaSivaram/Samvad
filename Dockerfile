@@ -37,9 +37,14 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
 
 # Copy only what the backend needs at runtime. This deliberately excludes
 # evals/, web/, docs/, tests/ — none of them are hit when serving requests.
-COPY rag.py api.py ./
-COPY index/ ./index/
+# We copy build_index.py too so the FAISS index can be rebuilt in the image.
+COPY rag.py api.py build_index.py ./
 COPY data/ ./data/
+
+# Rebuild the FAISS index from data/gita_besant.json. The index is a derived
+# artefact (not in git — HF Spaces rejects binary pushes without Xet/LFS).
+# This step is quick because MiniLM is already cached from the previous layer.
+RUN python build_index.py
 
 # HF Spaces convention. uvicorn binds here; HF Spaces proxies :443 → :7860.
 EXPOSE 7860

@@ -21,6 +21,17 @@ A grounded chat app that answers questions about the Bhagavad Gita using Annie B
 
 Built as a portfolio project to practice retrieval-augmented generation (RAG) end to end: chunking, embeddings, vector search, prompt engineering, confidence thresholds, and — most important — building a measurement harness before shipping.
 
+## Local setup
+
+After cloning, build the FAISS index once (the index is a derived artefact and
+not committed; the Dockerfile rebuilds it at image-build time, so local dev
+needs the same one-liner):
+
+```bash
+pip install -r requirements.txt
+python build_index.py     # ~30 seconds; writes index/gita.faiss + index/meta.json
+```
+
 ## Demo
 
 Visit here for PRD and the demo of how this chat feature works - https://arunasivaram.github.io/Samvad/

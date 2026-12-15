@@ -36,6 +36,15 @@ Thumbs.db
 # on every re-run.
 evals/.judge_cache/
 
+# FAISS index + its parallel metadata — derived artifacts, rebuilt by
+# `python build_index.py` from data/gita_besant.json in ~30 seconds.
+# The Dockerfile rebuilds them at image-build time; locally, run once
+# after cloning. We used to commit these for frictionless setup, but
+# HF Spaces rejects binary pushes without Xet/LFS tracking, and keeping
+# derived files out of git is the cleaner convention anyway.
+index/gita.faiss
+index/meta.json
+
 # PM's local Numbers working copy of the human review (the committed
 # review lives at evals/HumanEval_GoldenDataSet_v1.0.csv).
 HumanEval_Aruna.numbers
