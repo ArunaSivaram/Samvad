@@ -1,0 +1,52 @@
+# Keep the Docker build context small and the image lean.
+# The Dockerfile explicitly COPYs the files it needs; this .dockerignore
+# just stops the build from shipping the rest of the repo as context.
+
+# Secrets
+.env
+.env.local
+.env.*
+
+# Python / venv
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*.code-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Eval harness — not needed at runtime
+evals/
+
+# Frontend — deployed separately to GitHub Pages
+web/
+
+# Docs / portfolio artifacts — not needed at runtime
+docs/
+
+# Streamlit cache
+.streamlit/
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Numbers / PM working files
+*.numbers
+HumanEval_Aruna.numbers

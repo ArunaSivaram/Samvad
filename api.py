@@ -68,19 +68,21 @@ def _load_chapter_summaries() -> dict[int, dict]:
         _chapter_summaries = {int(k): v for k, v in raw.items()}
     return _chapter_summaries
 
-app = FastAPI(title="Gita Study Assistant API")
+app = FastAPI(title="Samvad API")
 
 # CORS = "Cross-Origin Resource Sharing". The browser's security model blocks
 # JavaScript from calling an API on a different origin (host:port) unless the
-# server explicitly allows it. During development our React dev server runs on
-# port 5173 and this API runs on 8000 -- different origins -- so we must allow
-# 5173 here or the browser will refuse the request with no visible error.
+# server explicitly allows it.
 #
-# In production, both React and this API are served from the same origin, so
-# CORS has no effect. Leaving it configured keeps dev simple.
+# Allowed origins:
+#   - localhost / 127.0.0.1 on any port  (dev: React on 5173, Streamlit on 8501)
+#   - https://arunasivaram.github.io     (deployed frontend on GitHub Pages)
+#
+# The regex is anchored and only matches these shapes; everything else is
+# rejected by the browser with a visible CORS error.
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^http://(localhost|127\.0\.0\.1):\d+$",
+    allow_origin_regex=r"^(https://arunasivaram\.github\.io|http://(localhost|127\.0\.0\.1):\d+)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -1,6 +1,6 @@
 """
 app.py
-Streamlit chat UI for the Gita Study Assistant.
+Streamlit chat UI for Samvad.
 
 Run:
     streamlit run app.py
@@ -15,7 +15,7 @@ import streamlit as st
 from rag import answer, direct_answer, load_index
 
 # ---------- page setup ----------
-st.set_page_config(page_title="Gita Study Assistant", layout="centered")
+st.set_page_config(page_title="Samvad", layout="centered")
 
 
 @st.cache_resource
@@ -35,7 +35,7 @@ chapter_options = load_resources()
 
 
 # ---------- header ----------
-st.title("Gita Study Assistant")
+st.title("Samvad")
 st.caption("Answers from Annie Besant's translation, with chapter and verse.")
 
 

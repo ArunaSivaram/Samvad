@@ -1,6 +1,23 @@
-# Gita Study Assistant
+---
+title: Samvad Backend
+emoji: 🕉️
+colorFrom: orange
+colorTo: yellow
+sdk: docker
+app_port: 7860
+pinned: false
+license: mit
+short_description: Grounded Bhagavad Gita chat (Annie Besant translation)
+---
+
+# Samvad
 
 A grounded chat app that answers questions about the Bhagavad Gita using Annie Besant's 1895 public-domain English translation. Every answer cites chapter and verse; the system refuses to answer when the retrieved verses don't support a confident response.
+
+> The YAML frontmatter above is read by Hugging Face Spaces when this repo is
+> pushed to an HF Space (via a `hf` git remote). GitHub ignores it and just
+> renders the body of the README. If you fork or rename, update `title` and
+> `short_description`.
 
 Built as a portfolio project to practice retrieval-augmented generation (RAG) end to end: chunking, embeddings, vector search, prompt engineering, confidence thresholds, and — most important — building a measurement harness before shipping.
 
