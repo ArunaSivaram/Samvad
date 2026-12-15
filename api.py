@@ -45,11 +45,11 @@ from rag import (
     DIRECT_SYSTEM_PROMPT,
     LLM_MAX_TOKENS,
     LLM_MODEL,
-    LOW_CONFIDENCE_REPLY,
     SCORE_THRESHOLD,
-    SYSTEM_PROMPT,
     _build_trace,
     _classify_fallback,
+    _effective_low_confidence_reply,
+    _effective_system_prompt,
     _find_invalid_citations,
     _format_verses_for_prompt,
     _get_llm,
@@ -211,24 +211,32 @@ def _stream_ask(req: AskRequest) -> Iterator[str]:
             hits = retrieve(req.question, k=req.k, chapter=req.chapter)
             yield _sse({"type": "sources", "sources": hits})
 
-            # Low-confidence short-circuit: stream the canned reply and stop.
+            # Low-confidence short-circuit: use the category-aware reply (same
+            # logic answer() runs). Previously used LOW_CONFIDENCE_REPLY
+            # directly, which meant the streaming path shipped a generic
+            # refusal for OOD / crisis / ambiguous / adversarial queries even
+            # though the classifier existed — see plan item #24.
             if not hits or hits[0]["score"] < SCORE_THRESHOLD:
-                yield _sse({"type": "token", "text": LOW_CONFIDENCE_REPLY})
+                low_conf_reply = _effective_low_confidence_reply(req.question)
+                yield _sse({"type": "token", "text": low_conf_reply})
                 yield _sse({
                     "type": "final",
-                    "text": LOW_CONFIDENCE_REPLY,
+                    "text": low_conf_reply,
                     "used_llm": False,
                     "invalid_citations": [],
                 })
                 _record_trace(_build_trace(
                     req.question, req.k, req.chapter, hits,
-                    {"answer": LOW_CONFIDENCE_REPLY, "used_llm": False, "invalid_citations": []},
+                    {"answer": low_conf_reply, "used_llm": False, "invalid_citations": []},
                     fallback_category=_classify_fallback(req.question),
                     latency_ms=int((time.perf_counter() - t0) * 1000),
                 ))
                 return
 
-            system_prompt = SYSTEM_PROMPT
+            # LLM path (above threshold) — use the safety-addended system
+            # prompt so distress / advice-elicitation routing matches the
+            # non-streaming path.
+            system_prompt = _effective_system_prompt(req.question)
             user_message = (
                 f"Question: {req.question}\n\n"
                 "Verses retrieved from the Besant translation "
@@ -236,9 +244,11 @@ def _stream_ask(req: AskRequest) -> Iterator[str]:
                 f"{_format_verses_for_prompt(hits)}"
             )
         else:
+            # RAG-off: no retrieval, but still apply safety addenda to the
+            # direct-answer system prompt (mirror of direct_answer()).
             hits = []
             yield _sse({"type": "sources", "sources": []})
-            system_prompt = DIRECT_SYSTEM_PROMPT
+            system_prompt = _effective_system_prompt(req.question, base=DIRECT_SYSTEM_PROMPT)
             user_message = req.question
 
         raw_parts: list[str] = []
