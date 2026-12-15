@@ -45,6 +45,14 @@ evals/.judge_cache/
 index/gita.faiss
 index/meta.json
 
+# React production build output. Rebuilt by the GitHub Actions workflow
+# (.github/workflows/deploy-pages.yml) on every push to main, so there's no
+# reason to track the minified bundle in git.
+web/dist/
+
+# GitHub Actions staging dir assembled by the Pages workflow at build time.
+_pages/
+
 # PM's local Numbers working copy of the human review (the committed
 # review lives at evals/HumanEval_GoldenDataSet_v1.0.csv).
 HumanEval_Aruna.numbers

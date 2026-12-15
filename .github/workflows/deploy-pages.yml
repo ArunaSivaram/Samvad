@@ -1,0 +1,70 @@
+name: Deploy GitHub Pages
+
+# Builds the React app in web/ and publishes it alongside the standalone
+# landing page (index.html) and the eval dashboards (docs/) to GitHub Pages.
+#
+# URL layout after deploy:
+#   https://arunasivaram.github.io/Samvad/              -> landing page (index.html)
+#   https://arunasivaram.github.io/Samvad/docs/...      -> eval + calibration dashboards
+#   https://arunasivaram.github.io/Samvad/app/          -> React chat UI (Samvad)
+#
+# One-time setup in the repo: Settings -> Pages -> Source = "GitHub Actions".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build React app
+        working-directory: web
+        env:
+          VITE_API_URL: https://arunapotter-samvad.hf.space
+        run: npm run build
+
+      - name: Assemble Pages site
+        run: |
+          mkdir -p _pages
+          cp index.html _pages/index.html
+          cp -r docs _pages/docs
+          cp -r web/dist _pages/app
+
+      - uses: actions/configure-pages@v4
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _pages
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

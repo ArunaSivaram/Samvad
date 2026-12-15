@@ -32,7 +32,7 @@ type Message =
   | { role: "user"; content: string }
   | { role: "assistant"; result: AnswerResponse };
 
-const API_URL = "http://localhost:8001";
+const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8001";
 
 // First-run example questions. Shown as clickable buttons when the chat is empty.
 const EXAMPLES = [
