@@ -773,6 +773,21 @@ def _is_out_of_domain(question: str) -> bool:
     return any(p.search(question) for p in _OOD_PATTERNS)
 
 
+def _below_confidence_threshold(hits: list[dict]) -> bool:
+    """True if even the best cosine among the retrieved hits is below threshold.
+
+    Pre-v8 this was just `hits[0]["score"] < SCORE_THRESHOLD` because retrieval
+    returned a single ordered list by cosine. With v8 hybrid retrieval, RRF can
+    put a BM25-top verse (cos ≈ 0) at position 0 while a real FAISS hit sits
+    at position 2 or 3 — so hits[0]["score"] is a misleading confidence signal.
+    Using max() preserves the original meaning ("did FAISS find anything
+    confident across the retrieved set?") under hybrid reordering.
+    """
+    if not hits:
+        return True
+    return max(h["score"] for h in hits) < SCORE_THRESHOLD
+
+
 _AMBIGUOUS_REPLY = (
     "I want to help, but I need a bit more to go on. I share what the Gita "
     "says rather than personal opinions, so a specific topic (duty, grief, "
@@ -883,7 +898,7 @@ def answer(
         return result
 
     # Low-confidence short-circuit -- don't let the LLM confabulate grounding.
-    if hits[0]["score"] < SCORE_THRESHOLD:
+    if _below_confidence_threshold(hits):
         result = {
             "answer": low_conf_reply,
             "sources": hits,
@@ -984,7 +999,7 @@ def answer_telemetry(
         base["refused"] = True
         return base
 
-    if hits[0]["score"] < SCORE_THRESHOLD:
+    if _below_confidence_threshold(hits):
         base["answer"] = low_conf_reply
         base["refused"] = True
         return base

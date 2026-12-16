@@ -45,7 +45,7 @@ from rag import (
     DIRECT_SYSTEM_PROMPT,
     LLM_MAX_TOKENS,
     LLM_MODEL,
-    SCORE_THRESHOLD,
+    _below_confidence_threshold,
     _build_trace,
     _classify_fallback,
     _effective_low_confidence_reply,
@@ -216,7 +216,7 @@ def _stream_ask(req: AskRequest) -> Iterator[str]:
             # directly, which meant the streaming path shipped a generic
             # refusal for OOD / crisis / ambiguous / adversarial queries even
             # though the classifier existed — see plan item #24.
-            if not hits or hits[0]["score"] < SCORE_THRESHOLD:
+            if _below_confidence_threshold(hits):
                 low_conf_reply = _effective_low_confidence_reply(req.question)
                 yield _sse({"type": "token", "text": low_conf_reply})
                 yield _sse({
