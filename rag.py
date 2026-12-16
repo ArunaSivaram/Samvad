@@ -49,6 +49,7 @@ from typing import Any
 import anthropic
 import faiss
 from dotenv import load_dotenv
+from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 
 # ---------- paths and config ----------
@@ -143,6 +144,10 @@ _index: faiss.Index | None = None
 _meta: list[dict] | None = None
 _sanskrit: dict[str, dict] | None = None
 _llm: anthropic.Anthropic | None = None
+# Hybrid retrieval (plan item #15): BM25 index built in-memory at startup
+# from the same 701 verses the FAISS index sees. Row order matches _meta
+# exactly, same invariant as FAISS: row i ↔ _meta[i] ↔ _bm25 doc i.
+_bm25: BM25Okapi | None = None
 
 
 def _load_sanskrit() -> dict[str, dict]:
@@ -172,15 +177,38 @@ def _enrich(record: dict, score: float) -> dict:
     }
 
 
+_WORD_RE = re.compile(r"\w+")
+
+
+def _tokenize(text: str) -> list[str]:
+    """Tokenize for BM25: lowercase + word chars only. No stopword removal.
+
+    The Besant translation uses short Victorian verses where function words
+    ('the', 'of', 'but') often carry textual meaning. Dropping them hurt
+    retrieval during an earlier experiment on 'what is the gate of hell'.
+    """
+    return _WORD_RE.findall(text.lower())
+
+
 def load_index() -> tuple[SentenceTransformer, faiss.Index, list[dict]]:
-    """Load (and cache) the embedding model, FAISS index, and metadata list."""
-    global _embedder, _index, _meta
+    """Load (and cache) the embedding model, FAISS index, metadata list, and BM25 index.
+
+    The BM25 index is built in-memory from meta.json's `text` field (the
+    verse text only — the structural prefix 'Chapter N, verse M, ...'
+    used by FAISS is noise for keyword matching). Build is ~sub-second
+    for 701 docs, so there's no persisted artifact. The row order is
+    guaranteed to match _meta by construction.
+    """
+    global _embedder, _index, _meta, _bm25
     if _embedder is None:
         _embedder = SentenceTransformer(EMBEDDING_MODEL)
     if _index is None:
         _index = faiss.read_index(str(INDEX_FILE))
     if _meta is None:
         _meta = json.loads(META_FILE.read_text(encoding="utf-8"))
+    if _bm25 is None:
+        tokenized = [_tokenize(r["text"]) for r in _meta]
+        _bm25 = BM25Okapi(tokenized)
     return _embedder, _index, _meta
 
 
@@ -271,14 +299,65 @@ def _parse_position_reference(question: str) -> list[tuple[int, str]] | None:
 
 
 # ---------- retrieval ----------
+# Hybrid retrieval (plan item #15). Semantic path fuses FAISS (dense cosine
+# over MiniLM embeddings) with BM25 (keyword search over the Besant verse
+# text) via Reciprocal Rank Fusion.
+#
+# RRF formula: score(d) = Σ 1 / (K_RRF + rank_m(d))
+# where rank_m is the 1-indexed rank of doc d in method m, and docs absent
+# from a method's top-N contribute 0 to that term.
+#
+# K_RRF = 60 is the standard constant (Cormack, Clarke, Büttcher 2009;
+# default in Elasticsearch / Vespa / Weaviate). It smooths the long tail so
+# the top-1 of each method doesn't dominate. Parameter-free past this — no
+# alpha tuning, no score normalization between BM25 and cosine.
+K_RRF = 60
+# top-N pulled from each method before fusion. With K_RRF=60 the RRF score
+# contribution of rank 25 is 1/85 ≈ 0.012, still meaningful next to a
+# both-methods hit at rank ~5 (2/65 ≈ 0.031). Setting this higher is cheap
+# (pure-Python dict union over 2*POOL ints) and catches cases like hp_011
+# where the gold verse is BM25 rank ~15.
+HYBRID_POOL = 25
+
+
+def _rrf_fuse(
+    vector_hits: list[tuple[int, float]],
+    bm25_hits: list[tuple[int, float]],
+) -> list[tuple[int, float, float]]:
+    """Fuse two ranked candidate lists via Reciprocal Rank Fusion.
+
+    Inputs: each is a list of (row_index, method_score) ordered best-first.
+    Output: list of (row_index, rrf_score, cosine_score) ordered by rrf_score.
+    cosine_score is carried through from vector_hits for threshold use; 0.0
+    for docs that BM25 surfaced but FAISS didn't (rare at HYBRID_POOL=10,
+    but means their SCORE_THRESHOLD effect is well-defined).
+    """
+    rrf: dict[int, float] = {}
+    cosine: dict[int, float] = {}
+    for rank, (idx, score) in enumerate(vector_hits, start=1):
+        rrf[idx] = rrf.get(idx, 0.0) + 1.0 / (K_RRF + rank)
+        cosine[idx] = score
+    for rank, (idx, _bm25_score) in enumerate(bm25_hits, start=1):
+        rrf[idx] = rrf.get(idx, 0.0) + 1.0 / (K_RRF + rank)
+        cosine.setdefault(idx, 0.0)
+    fused = sorted(rrf.items(), key=lambda kv: kv[1], reverse=True)
+    return [(idx, rrf_score, cosine[idx]) for idx, rrf_score in fused]
+
+
 def retrieve(
     question: str,
     k: int = 3,
     chapter: int | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Return the top-k most relevant verses. Metadata router first, vector
-    search second. See module docstring for routing details.
+    Return the top-k most relevant verses. Metadata router first, hybrid
+    semantic search (FAISS ⊕ BM25 via RRF) second. See module docstring
+    for routing details.
+
+    The returned `score` field is cosine similarity (not RRF), so the
+    existing SCORE_THRESHOLD=0.3 short-circuit in answer() continues to
+    operate on a semantically meaningful 0..1 number. RRF only determines
+    which candidates make the top-k and in what order.
     """
     embedder, index, meta = load_index()
 
@@ -290,7 +369,7 @@ def retrieve(
         hit = _lookup_verse(*ref, meta)
         if hit is not None:
             return [_enrich(hit, 1.0)]
-        # Parsed ref but verse doesn't exist -- fall through to vector search.
+        # Parsed ref but verse doesn't exist -- fall through to semantic search.
 
     # Path 1b: metadata router -- position reference ("first verse", "final verses").
     # MiniLM can't resolve "first" as a position marker; it just matches on token overlap.
@@ -305,23 +384,36 @@ def retrieve(
         if hits:
             return hits[:k]
 
-    # Path 2: vector search.
+    # Path 2: hybrid semantic search.
+    # Pull a wider pool for both methods so the fused top-k has real competition.
+    # When filtering by chapter, pull an even larger pool so enough hits survive
+    # the filter.
+    pool = HYBRID_POOL * 20 if chapter is not None else HYBRID_POOL
+    pool = min(pool, index.ntotal)
+
+    # Vector side: FAISS top-pool.
     q_vec = embedder.encode(
         [question], normalize_embeddings=True
     ).astype("float32")
+    v_scores, v_indices = index.search(q_vec, pool)
+    vector_hits = [(int(i), float(s)) for s, i in zip(v_scores[0], v_indices[0]) if i >= 0]
 
-    # When filtering by chapter, pull a bigger pool so we still end up with k
-    # hits after filtering. For an unfiltered query we just need k.
-    search_k = k * 20 if chapter is not None else k
-    search_k = min(search_k, index.ntotal)
-    scores, indices = index.search(q_vec, search_k)
+    # BM25 side: top-pool by keyword score.
+    assert _bm25 is not None  # set by load_index()
+    bm25_scores = _bm25.get_scores(_tokenize(question))
+    bm25_ranked = sorted(
+        enumerate(bm25_scores), key=lambda t: t[1], reverse=True
+    )[:pool]
+    bm25_hits = [(idx, float(score)) for idx, score in bm25_ranked if score > 0]
 
+    # Fuse by RRF, then apply chapter filter and cap at k.
+    fused = _rrf_fuse(vector_hits, bm25_hits)
     hits: list[dict[str, Any]] = []
-    for score, idx in zip(scores[0], indices[0]):
+    for idx, _rrf_score, cosine_score in fused:
         record = meta[idx]
         if chapter is not None and record["chapter"] != chapter:
             continue
-        hits.append(_enrich(record, round(float(score), 2)))
+        hits.append(_enrich(record, round(cosine_score, 2)))
         if len(hits) >= k:
             break
     return hits

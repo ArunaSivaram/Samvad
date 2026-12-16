@@ -1,0 +1,14 @@
+{
+  "label": "v8-hybrid-pool25-nojudge",
+  "started_at": "20261216_155401",
+  "golden": "evals/golden/golden_v1.jsonl",
+  "golden_n_cases": 66,
+  "expanded_n_calls": 66,
+  "repeat": 1,
+  "repeat_categories": [],
+  "bot_model": "<rag.py default>",
+  "judge_model": "claude-opus-4-7",
+  "no_judge": true,
+  "limit": null,
+  "dry_run": false
+}

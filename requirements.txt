@@ -17,3 +17,8 @@ tabulate>=0.9
 PyYAML>=6.0
 openpyxl>=3.1
 rapidfuzz>=3.9
+
+# Hybrid retrieval: BM25 keyword index fused with FAISS vector search via RRF
+# (plan item #15). Pure-Python, no C extensions, ~90KB. Built in-memory at
+# startup from meta.json's verse texts; no new on-disk artifact.
+rank-bm25>=0.2
