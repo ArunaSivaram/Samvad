@@ -1,0 +1,14 @@
+{
+  "label": "v9-neighbor-window-th030",
+  "started_at": "20261217_152949",
+  "golden": "evals/golden/golden_v1.jsonl",
+  "golden_n_cases": 66,
+  "expanded_n_calls": 66,
+  "repeat": 1,
+  "repeat_categories": [],
+  "bot_model": "<rag.py default>",
+  "judge_model": "claude-opus-4-7",
+  "no_judge": true,
+  "limit": null,
+  "dry_run": false
+}

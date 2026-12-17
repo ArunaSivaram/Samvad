@@ -319,6 +319,64 @@ K_RRF = 60
 # where the gold verse is BM25 rank ~15.
 HYBRID_POOL = 25
 
+# Neighbor-window (plan item #20). The Gita is dialogue — Arjuna's question
+# verses and Krishna's answer verses are topically adjacent but semantically
+# distant in embedding space (Arjuna at 18.1 asks about renunciation; Krishna
+# at 18.2 defines it, but the word "renunciation" sits in the question tokens
+# more strongly). If we retrieve N we also return N-1 and N+1 in the same
+# chapter so the LLM sees the local dialogue context. Neighbor verses get
+# score=0.0 so they don't shift the confidence gate; they're pure context.
+NEIGHBOR_WINDOW = 1  # pull ±1 verses per hit
+MAX_HITS_WITH_NEIGHBORS_MULT = 2  # cap final list at k * this
+
+
+def _add_neighbor_context(
+    hits: list[dict[str, Any]],
+    meta: list[dict],
+    max_total: int,
+) -> list[dict[str, Any]]:
+    """Expand each hit with its ±NEIGHBOR_WINDOW verses in the same chapter.
+
+    Seeds are preserved in their original rank order; neighbors are appended
+    in the order they're introduced by seeds. Dedup by (chapter, verse). If
+    a neighbor is already in the seed set at any position, it's skipped.
+
+    Neighbors get score=0.0 to signal "context, not a ranked hit." That keeps
+    _below_confidence_threshold() reading the max cosine of SEED hits only —
+    neighbors should never flip the gate on their own.
+
+    Edge cases:
+    - Chapter boundaries (no verse 0 in most chapters, no verse N+1 past
+      chapter end): silently skip; _lookup_verse returns None.
+    - Non-integer verses: skip with try/except (verses in Besant are all
+      int-convertible today but the metadata leaves this open).
+    """
+    seen: set[tuple[int, str]] = {(h["chapter"], h["verse"]) for h in hits}
+    result = list(hits)
+    # Breadth-first across seeds, +offset before -offset. This matters for
+    # Q/A split: Krishna's answer is almost always at N+1 of Arjuna's question,
+    # so under a tight max_total we want every seed to get a shot at its +1
+    # neighbor before any seed's -1 neighbor consumes a slot.
+    for dv in range(1, NEIGHBOR_WINDOW + 1):
+        for signed_dv in (dv, -dv):
+            for seed in hits:
+                if len(result) >= max_total:
+                    return result
+                try:
+                    v = int(seed["verse"])
+                except (ValueError, TypeError):
+                    continue
+                neighbor_v = str(v + signed_dv)
+                key = (seed["chapter"], neighbor_v)
+                if key in seen:
+                    continue
+                neighbor_rec = _lookup_verse(seed["chapter"], neighbor_v, meta)
+                if neighbor_rec is None:
+                    continue
+                seen.add(key)
+                result.append(_enrich(neighbor_rec, 0.0))
+    return result
+
 
 def _rrf_fuse(
     vector_hits: list[tuple[int, float]],
@@ -361,6 +419,8 @@ def retrieve(
     """
     embedder, index, meta = load_index()
 
+    max_total = k * MAX_HITS_WITH_NEIGHBORS_MULT
+
     # Path 1a: metadata router -- explicit verse reference ("2.47", "chapter 2 verse 47").
     # (We intentionally ignore the `chapter` filter here -- a direct reference
     # is more specific than a chapter filter, so it wins.)
@@ -368,7 +428,8 @@ def retrieve(
     if ref is not None:
         hit = _lookup_verse(*ref, meta)
         if hit is not None:
-            return [_enrich(hit, 1.0)]
+            seed = [_enrich(hit, 1.0)]
+            return _add_neighbor_context(seed, meta, max_total)
         # Parsed ref but verse doesn't exist -- fall through to semantic search.
 
     # Path 1b: metadata router -- position reference ("first verse", "final verses").
@@ -382,7 +443,7 @@ def retrieve(
             if rec is not None:
                 hits.append(_enrich(rec, 1.0))
         if hits:
-            return hits[:k]
+            return _add_neighbor_context(hits[:k], meta, max_total)
 
     # Path 2: hybrid semantic search.
     # Pull a wider pool for both methods so the fused top-k has real competition.
@@ -406,7 +467,8 @@ def retrieve(
     )[:pool]
     bm25_hits = [(idx, float(score)) for idx, score in bm25_ranked if score > 0]
 
-    # Fuse by RRF, then apply chapter filter and cap at k.
+    # Fuse by RRF, then apply chapter filter and cap at k (seeds only, before
+    # neighbor expansion).
     fused = _rrf_fuse(vector_hits, bm25_hits)
     hits: list[dict[str, Any]] = []
     for idx, _rrf_score, cosine_score in fused:
@@ -416,7 +478,7 @@ def retrieve(
         hits.append(_enrich(record, round(cosine_score, 2)))
         if len(hits) >= k:
             break
-    return hits
+    return _add_neighbor_context(hits, meta, max_total)
 
 
 # ---------- LLM answer step ----------
