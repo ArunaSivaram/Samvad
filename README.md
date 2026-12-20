@@ -34,10 +34,7 @@ python build_index.py     # ~30 seconds; writes index/gita.faiss + index/meta.js
 
 ## Demo
 
-Visit here for PRD and the demo of how this chat feature works - https://arunasivaram.github.io/Samvad/
-
-
-*(Replace this placeholder with a real screenshot of the running app.)*
+Landing page, demo GIF, and design docs: https://arunasivaram.github.io/Samvad/
 
 ## How it works
 
@@ -94,56 +91,72 @@ User question
 | Embeddings | `all-MiniLM-L6-v2` (384-dim) | Small (~90 MB), fast on CPU, good enough for short texts |
 | Vector store | FAISS `IndexFlatIP` | Exact search; 701 vectors doesn't need approximation |
 | LLM | Anthropic Claude Sonnet 4.6 | Strong instruction-following; correctly refuses when grounding is weak |
-| UI | Streamlit chat primitives | Fast to build, native `st.chat_message` / `st.chat_input` |
+| Backend | FastAPI + uvicorn | Thin HTTP wrapper around `rag.py`; supports streaming SSE |
+| UI | React + Vite + TypeScript | Reactive, streaming-compatible, deployable on GitHub Pages |
 
 ## Setup
 
-Requires Python 3.10+ (tested on 3.12), and an Anthropic API key.
+Requires Python 3.10+ (tested on 3.12), Node 18+, and an Anthropic API key.
 
 ```bash
-# 1. Create a virtual environment
+# 1. Create a virtual environment and install Python deps
 python3.12 -m venv .venv
 source .venv/bin/activate
-
-# 2. Install dependencies
 pip install -r requirements.txt
 
-# 3. Build the vector index (one-time; takes ~30s on CPU)
+# 2. Build the vector index (one-time; takes ~30s on CPU)
 python build_index.py
 
-# 4. Add your API key
+# 3. Add your API key
 echo "ANTHROPIC_API_KEY=sk-ant-..." > .env
 
-# 5. Run the chat app
-streamlit run app.py
+# 4. Start the backend
+uvicorn api:app --reload --port 8001
 ```
 
-To run the evaluation suite instead:
+In a second terminal:
+
+```bash
+# 5. Install frontend deps and start the dev server
+cd web && npm install && npm run dev    # Vite on http://localhost:5173
+```
+
+To run the evaluation suite:
 
 ```bash
 python eval.py          # makes ~8 Claude API calls, writes eval_results.md
 ```
+
+The legacy Streamlit UI (`app.py`) still runs with `streamlit run app.py` and is useful for quick backend-only testing without the React frontend.
 
 ## Repo layout
 
 ```
 gita-rag/
 ├── data/gita_besant.json    # source corpus — 701 verses
+├── data/gita_sanskrit.json  # Devanagari + IAST for all verses (fetched by fetch_sanskrit.py)
 ├── index/gita.faiss         # built by build_index.py
 ├── index/meta.json          # built by build_index.py (same row order as the vectors)
+├── web/                     # React + Vite + TypeScript frontend
+│   ├── src/App.tsx          # main UI (SourcesCarousel, chapter browser, streaming chat)
+│   └── src/App.css
 ├── build_index.py           # chunking + embedding + indexing
-├── rag.py                   # retrieval + grounded LLM answer (+ RAG-off mode)
-├── app.py                   # Streamlit chat UI
+├── rag.py                   # retrieval + grounded LLM answer core
+├── api.py                   # FastAPI wrapper; /ask/stream SSE endpoint
+├── app.py                   # legacy Streamlit UI (backend-only testing)
 ├── eval.py                  # fixed-question regression suite
 ├── eval_results.md          # last eval snapshot (version-controlled)
+├── evals/                   # LLM-as-judge harness, golden datasets, run history
+├── docs/                    # eval improvement plan, version comparison docs
+├── PRD.md                   # product requirements document
+├── index.html               # standalone landing page (GitHub Pages)
 ├── requirements.txt
-├── README.md
 └── .env                     # your API key (gitignored)
 ```
 
 ## Evaluation
 
-`python eval.py` sends 10 fixed questions through the pipeline and writes a scorecard to `eval_results.md`. First run (2026-11-15):
+`python eval.py` sends 10 fixed questions through the pipeline and writes a scorecard to `eval_results.md`. Numbers below are the v1 baseline (2026-11-15) — retrieval has since improved in v8 (hybrid BM25 + vector via RRF) and v9 (neighbor-window), but the eval suite hasn't been re-run against those changes yet.
 
 | Metric | Result |
 |---|---|
@@ -188,6 +201,6 @@ For hiring managers and reviewers, this project is a window into:
 - **Embedding model:** `sentence-transformers/all-MiniLM-L6-v2`.
 - **LLM:** Anthropic Claude Sonnet 4.6.
 - **Vector store:** [FAISS](https://github.com/facebookresearch/faiss) (Meta FAIR).
-- **UI:** [Streamlit](https://streamlit.io).
+- **UI:** [React](https://react.dev) + [Vite](https://vitejs.dev), via Server-Sent Events streaming.
 
 Project code: MIT-style, do what you like. Translation is public domain.
