@@ -52,6 +52,7 @@ jobs:
           cp index.html _pages/index.html
           cp -r docs _pages/docs
           cp -r web/dist _pages/app
+          cp -r Demo _pages/Demo
 
       - uses: actions/configure-pages@v4
 
